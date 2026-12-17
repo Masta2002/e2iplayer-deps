@@ -49,12 +49,15 @@ typedef struct hls_media_segment {
     int64_t offset;
     int64_t size;
     int sequence_number;
+    int discontinuity_sequence;   /* EXT-X-DISCONTINUITY-SEQUENCE in force at this segment */
     bool is_map;
     bool discontinuity;   /* an EXT-X-DISCONTINUITY precedes this segment */
     bool is_gap;          /* EXT-X-GAP: the segment is missing - never fetched */
     int restart_gen;      /* stream restarts (media sequence went back) of its playlist when it was queued */
     int encryptiontype;   /* ENC_* of the EXT-X-KEY in force for this segment */
     uint64_t duration_ms;
+    uint64_t duration_us; /* EXTINF to the microsecond: rendition timelines do not drift */
+    int64_t start_us;     /* live: position on the playlist's timeline, 0 = end of the first window */
     struct enc_aes128 enc_aes;
     struct hls_media_segment *next;
     struct hls_media_segment *prev;
@@ -75,7 +78,8 @@ typedef struct hls_media_playlist {
     int encryptiontype;            /* the last method other than NONE */
     int current_encryptiontype;    /* method while parsing, NONE included */
     int media_type;                /* MEDIA_TYPE_*, detected from the first segment */
-    int discontinuity_sequence;    /* EXT-X-DISCONTINUITY-SEQUENCE */
+    int discontinuity_sequence;    /* EXT-X-DISCONTINUITY-SEQUENCE, counted on while parsing */
+    int64_t live_edge_us;          /* live: timeline end of the queued segments */
     int first_media_sequence;
     int last_media_sequence;
     int restart_gen;               /* live: stream restarts followed so far */

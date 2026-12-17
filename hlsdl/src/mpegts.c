@@ -600,6 +600,47 @@ static const uint8_t* get_dts_from_id3(const uint8_t *buf, uint32_t size, int64_
     return found ? buf : NULL;
 }
 
+/* The first PTS (33 bits, 90 kHz) of a TS segment - of its video (audio
+ * false) or audio stream - or of packed audio from its ID3 timestamp. Used to
+ * pair live audio and video segments by their media clocks. */
+bool mpegts_start_pts(const uint8_t *data, size_t len, bool audio, int64_t *pts)
+{
+    if (audio && len >= 3 && !memcmp(data, "ID3", 3)) {
+        return len <= UINT32_MAX && get_dts_from_id3(data, (uint32_t)len, pts) != NULL;
+    }
+
+    for (; len >= TS_PACKET_LENGTH; data += TS_PACKET_LENGTH, len -= TS_PACKET_LENGTH) {
+        /* only an unscrambled payload unit start without transport error
+         * carries a PES header */
+        if (data[0] != TS_SYNC_BYTE || (data[1] & 0xc0) != 0x40 || (data[3] & 0xd0) != 0x10) {
+            continue;
+        }
+        size_t offset = 4;
+        if (data[3] & 0x20) {
+            offset += 1 + (size_t)data[4];
+        }
+        if (offset + PES_HEADER_WITH_PTS_SIZE > TS_PACKET_LENGTH) {
+            continue;
+        }
+        const uint8_t *pes = data + offset;
+        if (pes[0] || pes[1] || pes[2] != 1 || (pes[6] & 0xc0) != 0x80 || !(pes[7] & 0x80)) {
+            continue;
+        }
+        /* AC-3 can come as private_stream_1 (0xbd) in an audio rendition */
+        if (audio ? ((pes[3] & 0xe0) != 0xc0 && pes[3] != 0xbd) : (pes[3] & 0xf0) != 0xe0) {
+            continue;
+        }
+        const uint8_t *p = pes + PES_HEADER_SIZE;
+        if (pes[8] < 5 || (p[0] >> 4) != (pes[7] >> 6) || !(p[0] & p[2] & p[4] & 1)) {
+            continue;
+        }
+        *pts = ((int64_t)(p[0] & 0x0e) << 29) | ((int64_t)p[1] << 22) | ((int64_t)(p[2] & 0xfe) << 14)
+             | ((int64_t)p[3] << 7) | ((int64_t)p[4] >> 1);
+        return true;
+    }
+    return false;
+}
+
 bool adts_get_next_frame(const uint8_t **data_ptr, const uint8_t *end_ptr, uint32_t *frame_length)
 {
     for (; *data_ptr + 7 < end_ptr; *data_ptr += 1)

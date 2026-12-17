@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "misc.h"
@@ -90,6 +91,8 @@ typedef struct merge_context_s {
 } merge_context_t;
 
 bool parse_ts_packet(const uint8_t *data, ts_packet_t *packed);
+/* First 33-bit PTS (90 kHz) from a TS packet or the ID3 tag of packed audio. */
+bool mpegts_start_pts(const uint8_t *data, size_t len, bool audio, int64_t *pts);
 size_t merge_packets(merge_context_t *context, const uint8_t *pdata1, uint32_t size1, const uint8_t *pdata2, uint32_t size2);
 /* Forget the merged PMT (keeps the output): the next merge_packets() works it
  * out again from the segments it gets - after a discontinuity, where PIDs and
