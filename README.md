@@ -1,50 +1,84 @@
-# e2iplayer-deps
+<h1 align="center">e2iplayer-deps</h1>
+<p align="center">Native helper binaries and the C subtitle parser bundled with <a href="https://github.com/oe-mirrors/e2iplayer">E2iPlayer</a></p>
 
 <p align="center">
-  <img alt="GitHub repo size" src="https://img.shields.io/github/repo-size/oe-mirrors/e2iplayer-deps.svg">
+  <a href="https://github.com/oe-mirrors/e2iplayer-deps"><img alt="Repository size" src="https://img.shields.io/github/repo-size/oe-mirrors/e2iplayer-deps.svg"></a>
   <a href="https://visitorbadge.io/status?path=https://github.com/oe-mirrors/e2iplayer-deps"><img alt="Views" src="https://api.visitorbadge.io/api/visitors?path=https://github.com/oe-mirrors/e2iplayer-deps&label=Views&countColor=blue&style=flat"></a>
   <a href="https://visitorbadge.io/status?path=https://github.com/oe-mirrors/e2iplayer-deps"><img alt="Visitors today" src="https://api.visitorbadge.io/api/daily?path=https://github.com/oe-mirrors/e2iplayer-deps&label=Visitors%20Today&countColor=blue&style=flat"></a>
 </p>
 
-Native helper binaries and the C subtitle parser bundled with
-[E2iPlayer](https://github.com/oe-mirrors/e2iplayer). Shipped as the
-`enigma2-plugin-extensions-e2iplayer-deps` package, built from the
-OE/OpenATV feed recipe.
+Shipped as the `enigma2-plugin-extensions-e2iplayer-deps` package, built from the OE/OpenATV feed recipe.
 
-## Github status
+---
 
-[![build deps](https://github.com/oe-mirrors/e2iplayer-deps/actions/workflows/ci.yml/badge.svg)](https://github.com/oe-mirrors/e2iplayer-deps/actions/workflows/ci.yml)
-[![Github last commit](https://img.shields.io/github/last-commit/oe-mirrors/e2iplayer-deps)](https://github.com/oe-mirrors/e2iplayer-deps/commits)
-[![GitHub Activity](https://img.shields.io/github/commit-activity/y/oe-mirrors/e2iplayer-deps.svg?label=commits)](https://github.com/oe-mirrors/e2iplayer-deps/commits)
-[![Issues](https://img.shields.io/github/issues/oe-mirrors/e2iplayer-deps?color=blue)](https://github.com/oe-mirrors/e2iplayer-deps/issues)
-![Platform](https://img.shields.io/badge/Platform-Enigma2-orange.svg)
-
-**Component versions** (bumped by hand alongside each component's own version string)
-
-[![hlsdl](https://img.shields.io/badge/hlsdl-v0.41-blue)](hlsdl/)
-[![e2isubparser](https://img.shields.io/badge/e2isubparser-0.9.1-blue)](e2isubparser/)
-[![lsdir](https://img.shields.io/badge/lsdir-1.0-blue)](lsdir/)
-[![cmdwrap](https://img.shields.io/badge/cmdwrap-2.0-blue)](cmdwrap/)
-[![f4mdump](https://img.shields.io/badge/f4mdump-v0.82-blue)](f4mdump/)
-[![e2ipow](https://img.shields.io/badge/e2ipow-1.0-blue)](e2ipow/)
-[![exteplayer3png](https://img.shields.io/badge/exteplayer3png-1.1-blue)](exteplayer3png/)
-
-## SonarCloud status
-
-Fills in once a `SONAR_TOKEN` secret is added and the project is created
-at sonarcloud.io (org `oe-mirrors`, key `oe-mirrors_e2iplayer-deps`) - see
-the header of `.github/workflows/sonarcloud.yml`.
-
-[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-[![Vulnerabilities](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=vulnerabilities)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-[![Bugs](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=bugs)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-[![Code Smells](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=code_smells)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-[![Duplicated Lines (%)](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=duplicated_lines_density)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-[![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=sqale_rating)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
-
-[![SonarQube Cloud](https://sonarcloud.io/images/project_badges/sonarcloud-light.svg)](https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps)
+<div align="center">
+<table>
+  <tr>
+    <td><b>🏗️ Build</b></td>
+    <td>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/actions/workflows/ci.yml"><img alt="Build deps" src="https://github.com/oe-mirrors/e2iplayer-deps/actions/workflows/ci.yml/badge.svg"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/actions/workflows/sonarcloud.yml"><img alt="SonarCloud" src="https://github.com/oe-mirrors/e2iplayer-deps/actions/workflows/sonarcloud.yml/badge.svg"></a>
+    </td>
+  </tr>
+  <tr>
+    <td><b>🔍 Code quality</b></td>
+    <td>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Quality Gate" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=alert_status"></a>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Reliability" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=reliability_rating"></a>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Security" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=security_rating"></a>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Maintainability" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=sqale_rating"></a>
+      <br>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Bugs" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=bugs"></a>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Vulnerabilities" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=vulnerabilities"></a>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Code smells" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=code_smells"></a>
+      <a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="Duplicated lines" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=duplicated_lines_density"></a>
+      <a href="https://sonarcloud.io/summary/overall?id=oe-mirrors_e2iplayer-deps"><img alt="Lines of code" src="https://sonarcloud.io/api/project_badges/measure?project=oe-mirrors_e2iplayer-deps&metric=ncloc"></a>
+    </td>
+  </tr>
+  <tr>
+    <td><b>🧩 Components</b><br><sub>bumped by hand</sub></td>
+    <td>
+      <a href="#hlsdl"><img alt="hlsdl" src="https://img.shields.io/badge/hlsdl-v0.42-blue"></a>
+      <a href="#e2isubparser"><img alt="e2isubparser" src="https://img.shields.io/badge/e2isubparser-0.9.1-blue"></a>
+      <a href="#lsdir"><img alt="lsdir" src="https://img.shields.io/badge/lsdir-1.0-blue"></a>
+      <a href="#cmdwrap"><img alt="cmdwrap" src="https://img.shields.io/badge/cmdwrap-2.0-blue"></a>
+      <br>
+      <a href="#f4mdump"><img alt="f4mdump" src="https://img.shields.io/badge/f4mdump-v0.82-blue"></a>
+      <a href="#e2ipow"><img alt="e2ipow" src="https://img.shields.io/badge/e2ipow-1.0-blue"></a>
+      <a href="#exteplayer3png"><img alt="exteplayer3png" src="https://img.shields.io/badge/exteplayer3png-1.1-blue"></a>
+    </td>
+  </tr>
+  <tr>
+    <td><b>📈 Activity</b></td>
+    <td>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/commits"><img alt="Last commit" src="https://img.shields.io/github/last-commit/oe-mirrors/e2iplayer-deps"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/commits"><img alt="Commits per year" src="https://img.shields.io/github/commit-activity/y/oe-mirrors/e2iplayer-deps.svg?label=commits%2Fyear"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/commits"><img alt="Commits per month" src="https://img.shields.io/github/commit-activity/m/oe-mirrors/e2iplayer-deps.svg?label=commits%2Fmonth"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/commits"><img alt="Commits per week" src="https://img.shields.io/github/commit-activity/w/oe-mirrors/e2iplayer-deps.svg?label=commits%2Fweek"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/graphs/contributors"><img alt="Contributors" src="https://img.shields.io/github/contributors/oe-mirrors/e2iplayer-deps?style=flat"></a>
+    </td>
+  </tr>
+  <tr>
+    <td><b>🤝 Community</b></td>
+    <td>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/oe-mirrors/e2iplayer-deps?style=flat"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/forks"><img alt="Forks" src="https://img.shields.io/github/forks/oe-mirrors/e2iplayer-deps?style=flat"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/issues"><img alt="Issues" src="https://img.shields.io/github/issues/oe-mirrors/e2iplayer-deps?color=blue&style=flat"></a>
+      <a href="https://github.com/oe-mirrors/e2iplayer-deps/pulls"><img alt="Pull requests welcome" src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat"></a>
+    </td>
+  </tr>
+  <tr>
+    <td><b>📃 Project</b></td>
+    <td>
+      <a href="#-license-information"><img alt="License GPLv3 and more" src="https://img.shields.io/badge/License-GPLv3%20%2B%20bundled-blue.svg"></a>
+      <img alt="Platform Enigma2" src="https://img.shields.io/badge/Platform-Enigma2-orange.svg">
+      <img alt="Top language" src="https://img.shields.io/github/languages/top/oe-mirrors/e2iplayer-deps?style=flat">
+      <img alt="Architectures" src="https://img.shields.io/badge/arch-ARM%20%7C%20AArch64%20%7C%20MIPS-lightgrey.svg">
+    </td>
+  </tr>
+</table>
+<a href="https://sonarcloud.io/summary/new_code?id=oe-mirrors_e2iplayer-deps"><img alt="SonarQube Cloud" src="https://sonarcloud.io/images/project_badges/sonarcloud-light.svg"></a>
+</div>
 
 ---
 
@@ -120,7 +154,12 @@ the stream: the queued segments are written and hlsdl exits 0, as after
 `EXT-X-ENDLIST`.
 A separate audio rendition (`EXT-X-MEDIA TYPE=AUDIO` or `-a`, TS or packed
 audio with an ID3 timestamp) is muxed into TS output for VOD and live streams;
-with fMP4 the video track is written alone.
+fMP4 video and fMP4 audio (both with `EXT-X-MAP`) become one fMP4 file with
+both tracks. Live, every video segment gets the audio that plays during it -
+paired by the media timestamps (PTS / `tfdt`), else by the `EXTINF` timelines -
+so the renditions may number and cut their segments differently. fMP4 audio
+with TS video cannot be muxed: hlsdl reports `fmp4-alt-audio` instead of
+writing the video alone.
 
 Requires `libcurl` and `libcrypto`.
 
@@ -169,7 +208,9 @@ bit-exact remuxing across codec parameter changes.
 
 ---
 
-### 📜 License Information [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+### 📜 License Information
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
 This repository ships more than one license. Most tools started as
 samsamsam's E2iPlayer tools at [github.com/e2iplayer](https://github.com/e2iplayer)

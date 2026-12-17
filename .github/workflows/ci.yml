@@ -1468,6 +1468,102 @@ jobs:
           apk=$(ffprobe -v error -select_streams a -count_packets -show_entries stream=nb_read_packets -of csv=p=0 fav_gap.mp4 | head -1 | cut -d, -f1)
           test "$vpk" -eq 100
           test "$apk" -ge 280
+      - name: fixture - fMP4 A/V mux with mdat size 0 and a box between moof and mdat
+        run: |
+          set -eux
+          cd fx
+          # mdat size 0 ("up to the end of the file") is valid in a segment; in
+          # the muxed file the audio fragments follow, and copied as it was the
+          # video mdat swallowed them. A box between moof and mdat has to stay:
+          # the sample data offsets count from the moof.
+          python3 - <<'EOF'
+          import struct
+          def boxes(d, s, e):
+              while s + 8 <= e:
+                  size, t = struct.unpack('>I4s', d[s:s + 8])
+                  size = size or e - s
+                  yield s, size, t
+                  s += size
+          def zero_mdat(d):
+              last = list(boxes(d, 0, len(d)))[-1]
+              assert last[2] == b'mdat'
+              return d[:last[0]] + b'\0\0\0\0' + d[last[0] + 4:]
+          def free_after_moof(d):
+              out = b''
+              for s, size, t in boxes(d, 0, len(d)):
+                  box = bytearray(d[s:s + size])
+                  if t == b'moof':
+                      for ts, tsize, tt in boxes(d, s + 8, s + size):
+                          if tt != b'traf':
+                              continue
+                          for rs, rsize, rt in boxes(d, ts + 8, ts + tsize):
+                              if rt == b'trun':
+                                  assert struct.unpack('>I', d[rs + 8:rs + 12])[0] & 1
+                                  off = rs + 16 - s
+                                  struct.pack_into('>i', box, off, struct.unpack('>i', box[off:off + 4])[0] + 8)
+                      box += struct.pack('>I4s', 8, b'free')
+                  out += bytes(box)
+              return out
+          for pl in ('fvid', 'faud'):
+              src = open(pl + '.m3u8').read().split('\n')
+              for tag, fn in (('z', zero_mdat), ('b', free_after_moof)):
+                  for l in src:
+                      if l.endswith('.m4s'):
+                          open(tag + l, 'wb').write(fn(open(l, 'rb').read()))
+                  open(tag + pl + '.m3u8', 'w').write('\n'.join((tag + l) if l.endswith('.m4s') else l for l in src))
+          EOF
+          timeout 60 ../hlsdl/hlsdl -f -a zfaud.m3u8 -o fav_z.mp4 zfvid.m3u8
+          # the real sizes are written in: the same file as from the plain segments
+          cmp fav.mp4 fav_z.mp4
+          timeout 60 ../hlsdl/hlsdl -f -a bfaud.m3u8 -o fav_b.mp4 bfvid.m3u8
+          ffmpeg -v error -i fav_b.mp4 -f null - 2>fav_b_dec.log
+          cat fav_b_dec.log
+          test ! -s fav_b_dec.log
+          vpk=$(ffprobe -v error -select_streams v -count_packets -show_entries stream=nb_read_packets -of csv=p=0 fav_b.mp4 | head -1 | cut -d, -f1)
+          apk=$(ffprobe -v error -select_streams a -count_packets -show_entries stream=nb_read_packets -of csv=p=0 fav_b.mp4 | head -1 | cut -d, -f1)
+          test "$vpk" -eq 150
+          test "$apk" -ge 280
+      - name: fixture - live audio in shorter segments, numbered apart from the video
+        run: |
+          set -eux
+          cd fx
+          # 2 s video segments numbered from 0, 1 s audio segments from 500:
+          # pairing by media sequence number gave every video segment one audio
+          # segment of another time (or none). By the timestamps each video
+          # segment gets the two audio segments that play during it.
+          ffmpeg -v error -f lavfi -i testsrc=d=6:s=128x72:r=25 -c:v mpeg2video -g 25 \
+                 -f hls -hls_time 2 -hls_list_size 0 -hls_segment_filename 'lv%d.ts' lvlive.m3u8
+          ffmpeg -v error -f lavfi -i sine=f=440:d=6 -c:a mp2 \
+                 -f hls -hls_time 1 -hls_list_size 0 -start_number 500 -hls_segment_filename 'la%d.ts' lalive.m3u8
+          ffmpeg -v error -f lavfi -i sine=f=440:d=6 -c:a mp2 -f mpegts la_full.ts
+          sed -i '/#EXT-X-ENDLIST/d;/#EXT-X-PLAYLIST-TYPE/d' lvlive.m3u8 lalive.m3u8
+          cat lvlive.m3u8 lalive.m3u8
+          python3 -m http.server 8213 &
+          srv=$!
+          for _ in $(seq 20); do
+            curl -sf -o /dev/null http://127.0.0.1:8213/lvlive.m3u8 && break
+            sleep 0.5
+          done
+          timeout 60 ../hlsdl/hlsdl -f -s 30 -e 1 -a "http://127.0.0.1:8213/lalive.m3u8" \
+                 -o out_short.ts "http://127.0.0.1:8213/lvlive.m3u8" 2>short.log &
+          dl=$!
+          for _ in $(seq 40); do
+            grep -q 'Downloading part 2' short.log && break
+            sleep 0.5
+          done
+          sleep 1
+          printf '#EXT-X-ENDLIST\n' >> lvlive.m3u8
+          printf '#EXT-X-ENDLIST\n' >> lalive.m3u8
+          rc=0
+          wait $dl || rc=$?
+          kill $srv 2>/dev/null || true
+          cat short.log
+          test "$rc" -eq 0
+          ! grep -q 'No audio for segment' short.log
+          full=$(ffprobe -v error -select_streams a -count_packets -show_entries stream=nb_read_packets -of csv=p=0 la_full.ts | head -1)
+          apk=$(ffprobe -v error -select_streams a -count_packets -show_entries stream=nb_read_packets -of csv=p=0 out_short.ts | head -1)
+          echo "apk=$apk full=$full"
+          test "$apk" -ge $(( full * 9 / 10 ))
 
   # ------------------------------------------------------------ hlsdl-musl
   # The E2iPlayer feed links hlsdl statically against musl. Plain getopt() of

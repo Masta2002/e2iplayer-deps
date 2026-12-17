@@ -29,42 +29,30 @@
 #include "aes.h"
 #include "mpegts.h"
 
-static uint64_t get_duration_ms(const char *ptr)
+/* EXTINF / TARGETDURATION in microseconds: summed up over a rendition's
+ * timeline, durations cut to milliseconds would drift apart. A value too large
+ * for the timeline counts as 0. */
+static uint64_t get_duration_us(const char *ptr)
 {
-    uint64_t v1 = 0;
-    uint64_t v2 = 0;
-    uint32_t n = 0;
-    bool hasDot = false;
+    uint64_t seconds = 0;
+    uint64_t fraction = 0;
 
-    while (*ptr == ' ' || *ptr == '\t' ) ++ptr;
-
-    while (*ptr != '\0') {
-        if (*ptr >= '0' && *ptr <= '9') {
-            uint32_t digit = (uint32_t)((*ptr) - '0');
-            if (!hasDot)
-                v1 = v1 * 10 + digit;
-            else if (n < 3) {
-                ++n;
-                v2 = v2 * 10 + digit;
-            }
-            else
-                break;
-        }
-        else if (*ptr == '.' && !hasDot) {
-            hasDot = true;
-        }
-        else
-            break;
+    while (*ptr == ' ' || *ptr == '\t') {
         ++ptr;
     }
-
-    if (v2 > 0)
-    while (n < 3) {
-        ++n;
-        v2 *= 10;
+    while (*ptr >= '0' && *ptr <= '9') {
+        seconds = seconds * 10 + (uint64_t)(*ptr++ - '0');
+        if (seconds > INT64_MAX / 1000000) {
+            return 0;
+        }
     }
-
-    return v1 * 1000 + v2;
+    if (*ptr == '.') {
+        ++ptr;
+        for (uint64_t scale = 100000; scale && *ptr >= '0' && *ptr <= '9'; scale /= 10) {
+            fraction += (uint64_t)(*ptr++ - '0') * scale;
+        }
+    }
+    return seconds * 1000000 + fraction;
 }
 
 static void set_hls_http_header(void *session)
@@ -434,7 +422,8 @@ static int parse_tag(hls_media_playlist_t *me, struct hls_media_segment *ms, cha
     } else if (!strncmp(tag, "#EXT-X-MAP:", 11)) {
         return parse_map(me, tag + 11);
     } else if (!strncmp(tag, "#EXTINF:", 8)) {
-        ms->duration_ms = get_duration_ms(tag + 8);
+        ms->duration_us = get_duration_us(tag + 8);
+        ms->duration_ms = ms->duration_us / 1000;
     } else if (!strncmp(tag, "#EXT-X-ENDLIST", 14)) {
         me->is_endlist = true;
     } else if (!strncmp(tag, "#EXT-X-PLAYLIST-TYPE:VOD", 24)) {
@@ -448,11 +437,17 @@ static int parse_tag(hls_media_playlist_t *me, struct hls_media_segment *ms, cha
     } else if (!strncmp(tag, "#EXT-X-DISCONTINUITY-SEQUENCE:", 30)) {
         sscanf(tag + 30, "%d", &(me->discontinuity_sequence));
     } else if (!strncmp(tag, "#EXT-X-DISCONTINUITY", 20)) {
+        /* every segment carries the sequence in force: a skipped segment
+         * (EXT-X-GAP, -I, the live start trim) must not take the change of
+         * timeline with it */
+        if (me->discontinuity_sequence < INT_MAX) {
+            me->discontinuity_sequence++;
+        }
         ms->discontinuity = true;
     } else if (!strncmp(tag, "#EXT-X-MEDIA-SEQUENCE:", 22)) {
         return sscanf(tag + 22, "%d", &(me->first_media_sequence)) == 1 ? 0 : 1;
     } else if (!strncmp(tag, "#EXT-X-TARGETDURATION:", 22)) {
-        me->target_duration_ms = get_duration_ms(tag + 22);
+        me->target_duration_ms = get_duration_us(tag + 22) / 1000;
     } else if (!strncmp(tag, "#EXT-X-BYTERANGE:", 17)) {
         parse_byterange(tag + 17, seg_offset, seg_size);
     } else {
@@ -746,6 +741,7 @@ static int media_playlist_get_links(hls_media_playlist_t *me)
     char *src = me->source;
     int64_t seg_offset = 0;
     int64_t seg_size = -1;
+    int64_t timeline_us = 0;   /* start of the next segment, by EXTINF */
 
     MSG_PRINT("> START media_playlist_get_links\n");
 
@@ -777,6 +773,8 @@ static int media_playlist_get_links(hls_media_playlist_t *me)
                     map = me->last_media_segment;
 
                     map->sequence_number = i + me->first_media_sequence;
+                    map->discontinuity_sequence = me->discontinuity_sequence;
+                    map->start_us = timeline_us;
                     setup_segment_aes(me, map, me->current_encryptiontype);
 
                     /* Get full url */
@@ -797,6 +795,11 @@ static int media_playlist_get_links(hls_media_playlist_t *me)
             }
 
             ms->sequence_number = i + me->first_media_sequence;
+            ms->discontinuity_sequence = me->discontinuity_sequence;
+            ms->start_us = timeline_us;
+            if (ms->duration_us <= (uint64_t)(INT64_MAX - timeline_us)) {
+                timeline_us += (int64_t)ms->duration_us;
+            }
             setup_segment_aes(me, ms, me->current_encryptiontype);
 
             /* Get full url */
@@ -845,6 +848,15 @@ finish:
 
     media_segment_cleanup(ms);
 
+    /* Live: the windows of the video and the audio playlist need not start at
+     * the same moment, but both end at the live edge - their timelines are
+     * counted back from there until media timestamps can pair the segments. */
+    if (!me->is_endlist) {
+        for (ms = me->first_media_segment; ms; ms = ms->next) {
+            ms->start_us -= timeline_us;
+        }
+    }
+
     MSG_PRINT("> END media_playlist_get_links\n");
 
     return 0;
@@ -890,6 +902,8 @@ int handle_hls_media_playlist(hls_media_playlist_t *me)
     me->is_endlist = false;
     me->first_media_sequence = 0;
     me->last_media_sequence = 0;
+    me->discontinuity_sequence = 0;
+    me->live_edge_us = 0;
 
     if (media_playlist_get_links(me)) {
         MSG_ERROR("Could not parse links. Exiting.\n");
@@ -1668,13 +1682,31 @@ static int decrypt_aes128(hls_media_segment_t *s, ByteBuffer_t *buf)
     return (decrypted && buf->len > 0) ? 0 : 1;
 }
 
-/* pthread_cleanup handler: pthread_cond_timedwait reacquires the mutex before
- * acting on a cancellation, so a plain pthread_cancel() on this thread would
- * leave media_playlist_mtx locked and the later pthread_mutex_destroy() would
- * return EBUSY. */
-static void unlock_media_playlist_mtx(void *mtx)
+/* Drops the segments of pl in front of start, but keeps the EXT-X-MAP in force
+ * at start (the last one of the dropped part) right in front of it - its tag
+ * may stand several segments earlier in the live window. */
+static void trim_live_before(hls_media_playlist_t *pl, hls_media_segment_t *start)
 {
-    pthread_mutex_unlock((pthread_mutex_t *)mtx);
+    if (!start) {
+        return;
+    }
+    hls_media_segment_t *map = NULL;
+    while (pl->first_media_segment && pl->first_media_segment != start) {
+        hls_media_segment_t *s = pl->first_media_segment;
+        pl->first_media_segment = s->next;
+        if (s->is_map) {
+            media_segment_cleanup(map);
+            map = s;
+        } else {
+            media_segment_cleanup(s);
+        }
+    }
+    start->prev = map;
+    if (map) {
+        map->prev = NULL;
+        map->next = start;
+        pl->first_media_segment = map;
+    }
 }
 
 /* The live stream was restarted with lower media sequence numbers (see
@@ -1708,24 +1740,7 @@ static void follow_restarted_playlist(hls_media_playlist_t *me, hls_media_playli
     MSG_WARNING("Media sequence went back from %d to %d - following the restarted stream from segment %d.\n",
                 me->last_media_sequence, new_me->last_media_sequence, start->sequence_number);
 
-    struct hls_media_segment *map = start->prev;
-    while (map && !map->is_map) {
-        map = map->prev;
-    }
-    if (map && map != start->prev) {
-        /* unlink it - start comes after it, so map->next is set */
-        if (map->prev) {
-            map->prev->next = map->next;
-        } else {
-            new_me->first_media_segment = map->next;
-        }
-        map->next->prev = map->prev;
-        /* and put it in front of start, whose prev is a media segment */
-        map->prev = start->prev;
-        map->next = start;
-        start->prev->next = map;
-        start->prev = map;
-    }
+    trim_live_before(new_me, start);
     /* the old stream's segments the download has not taken yet */
     while (me->first_media_segment) {
         struct hls_media_segment *old = me->first_media_segment;
@@ -1740,6 +1755,8 @@ static void follow_restarted_playlist(hls_media_playlist_t *me, hls_media_playli
      * stream that is being fetched right now is not retried any more. */
     start->discontinuity = true;
     me->restart_gen++;
+    /* the new stream's timeline goes on from where it is spliced in */
+    me->live_edge_us = start->start_us;
     me->last_media_sequence = start->sequence_number - 1;
 }
 
@@ -1799,14 +1816,14 @@ static void *hls_playlist_update_thread(void *arg)
     while (!is_endlist) {
         // download live hls can interrupt waiting
         ts.tv_sec =  time(NULL) + refresh_delay_s;
-        bool stop = false;
+        /* the download ends this thread with stop_updater_thread(), never
+         * with pthread_cancel() (which could leave the mutex locked) */
         pthread_mutex_lock(media_playlist_mtx);
-        pthread_cleanup_push(unlock_media_playlist_mtx, media_playlist_mtx);
         if (!updater_params->stop) {
             pthread_cond_timedwait(media_playlist_refresh_cond, media_playlist_mtx, &ts);
         }
-        stop = updater_params->stop;
-        pthread_cleanup_pop(1);   /* unlock; also runs if cancelled in the wait */
+        bool stop = updater_params->stop;
+        pthread_mutex_unlock(media_playlist_mtx);
         if (stop) {
             break;
         }
@@ -1915,6 +1932,12 @@ static void *hls_playlist_update_thread(void *arg)
                             while (ms) {
                                 me->total_duration_ms += ms->duration_ms;
                                 ms->restart_gen = me->restart_gen;
+                                /* the segments go on the timeline behind the
+                                 * ones already queued */
+                                ms->start_us = me->live_edge_us;
+                                if (me->live_edge_us <= INT64_MAX - (int64_t)ms->duration_us) {
+                                    me->live_edge_us += (int64_t)ms->duration_us;
+                                }
                                 ms = ms->next;
                             }
 
@@ -2340,28 +2363,35 @@ static void written_map_free(written_map_t *w)
  * AAC / AC-3 behind an ID3 tag with the timestamp) as it is - merge_packets()
  * packs it into TS itself, and looking for TS packets in it would find none,
  * so the audio was dropped - and a TS segment from its first packet. */
+/* Bytes of the ID3 tags at the start of seg, 0 if it has none. The tag size is
+ * syncsafe (7 bits per byte), a footer adds 10 bytes. */
+static size_t id3_prefix_size(const ByteBuffer_t *seg)
+{
+    size_t tag = 0;
+    while (tag + 10 <= (size_t)seg->len && 0 == memcmp(seg->data + tag, "ID3", 3)) {
+        const uint8_t *d = seg->data + tag;
+        tag += 10 + (((size_t)(d[6] & 0x7f) << 21) | ((size_t)(d[7] & 0x7f) << 14)
+                   | ((size_t)(d[8] & 0x7f) << 7) | (size_t)(d[9] & 0x7f));
+        if (d[5] & 0x10) {
+            tag += 10;
+        }
+    }
+    return tag;
+}
+
 static uint8_t *audio_merge_start(ByteBuffer_t *seg)
 {
-    if (seg->len >= 10 && 0 == memcmp(seg->data, "ID3", 3)) {
-        /* ID3 tags can also sit in front of a TS segment (timed metadata) -
-         * only raw audio behind the tags is packed audio. The tag size is
-         * syncsafe (7 bits per byte), a footer adds 10 bytes. */
-        size_t tag = 0;
-        while (tag + 10 <= (size_t)seg->len && 0 == memcmp(seg->data + tag, "ID3", 3)) {
-            const uint8_t *d = seg->data + tag;
-            tag += 10 + (((size_t)(d[6] & 0x7f) << 21) | ((size_t)(d[7] & 0x7f) << 14)
-                       | ((size_t)(d[8] & 0x7f) << 7) | (size_t)(d[9] & 0x7f));
-            if (d[5] & 0x10) {
-                tag += 10;
-            }
-        }
-        if (tag < (size_t)seg->len && seg->data[tag] == TS_SYNC_BYTE
-            && consecutive_sync_byte(seg->data + tag, (size_t)seg->len - tag, 3)) {
-            return seg->data + tag;
-        }
-        return seg->data;
+    /* ID3 tags can also sit in front of a TS segment (timed metadata) - only
+     * raw audio behind the tags is packed audio */
+    size_t tag = id3_prefix_size(seg);
+    if (!tag) {
+        return find_first_ts_packet(seg);
     }
-    return find_first_ts_packet(seg);
+    if (tag < (size_t)seg->len && seg->data[tag] == TS_SYNC_BYTE
+        && consecutive_sync_byte(seg->data + tag, (size_t)seg->len - tag, 3)) {
+        return seg->data + tag;
+    }
+    return seg->data;
 }
 
 /* ------------------------------------------------------------------------
@@ -2534,9 +2564,21 @@ static uint32_t fmp4_mvhd_timescale(const fmp4_box_t *mvhd)
     return mvhd->size >= off + 4 ? rd32(mvhd->data + off) : 0;
 }
 
+/* handler_type of a trak (mdia/hdlr: full-box header, pre_defined, then the
+ * type), NULL if it cannot be read */
+static const uint8_t *fmp4_handler_type(const fmp4_box_t *trak)
+{
+    fmp4_box_t mdia, hdlr;
+    if (!fmp4_child(trak, "mdia", &mdia) || !fmp4_child(&mdia, "hdlr", &hdlr)
+        || hdlr.size < hdlr.hdr + 12) {
+        return NULL;
+    }
+    return hdlr.data + hdlr.hdr + 8;
+}
+
 static uint64_t fmp4_rescale(uint64_t v, uint32_t to, uint32_t from)
 {
-    if (!from || to == from || v > UINT64_MAX / to) {
+    if (!from || !to || to == from || v > (UINT64_MAX - from / 2) / to) {
         return v;
     }
     return (v * to + from / 2) / from;
@@ -2630,9 +2672,10 @@ static int fmp4_build_av_init(fmp4_av_mux_t *mux, const ByteBuffer_t *vinit, con
             atraks++;
         }
     }
-    mux->audio_src_id = atraks == 1 ? fmp4_trak_id(&atrak) : 0;
-    if (!mux->audio_src_id) {
-        MSG_ERROR("fMP4 A/V mux: the audio init segment has %d tracks.\n", atraks);
+    const uint8_t *audio_type = atraks == 1 ? fmp4_handler_type(&atrak) : NULL;
+    mux->audio_src_id = audio_type ? fmp4_trak_id(&atrak) : 0;
+    if (!mux->audio_src_id || memcmp(audio_type, "soun", 4)) {
+        MSG_ERROR("fMP4 A/V mux: the audio init segment has %d tracks, expected one audio track.\n", atraks);
         return 1;
     }
     fmp4_box_t atrex = {0};
@@ -2726,58 +2769,110 @@ static int fmp4_prepare_fragments(ByteBuffer_t *seg, uint32_t src_id, uint32_t d
     uint8_t *p = seg->data;
     uint8_t *end = seg->data + seg->len;
     int fragments = 0;
+    bool need_mdat = false;   /* a moof is still waiting for its mdat */
 
     while (fmp4_next_box(&p, end, &box)) {
+        if (fmp4_box_is(&box, "mdat")) {
+            if (!fragments || box.size == box.hdr) {
+                goto incomplete;
+            }
+            /* size 0 means "up to the end of the file" - true only in the
+             * segment; in the muxed file the audio fragments follow, so the
+             * real size is written in */
+            if (box.hdr == 8 && !rd32(box.data)) {
+                if (box.size > UINT32_MAX) {
+                    goto incomplete;
+                }
+                wr32(box.data, (uint32_t)box.size);
+            }
+            need_mdat = false;
+            continue;
+        }
         if (!fmp4_box_is(&box, "moof")) {
             continue;
         }
+        if (need_mdat) {
+            goto incomplete;
+        }
+        bool have_track = false;
         fmp4_box_t traf;
         uint8_t *q = box.data + box.hdr;
         uint8_t *qend = box.data + box.size;
         while (fmp4_next_box(&q, qend, &traf)) {
             fmp4_box_t tfhd;
-            if (!fmp4_box_is(&traf, "traf") || !fmp4_child(&traf, "tfhd", &tfhd) || tfhd.size < tfhd.hdr + 8) {
+            if (!fmp4_box_is(&traf, "traf")) {
                 continue;
             }
+            if (!fmp4_child(&traf, "tfhd", &tfhd) || tfhd.size < tfhd.hdr + 8) {
+                goto incomplete;
+            }
+            have_track = true;
             uint32_t flags = rd32(tfhd.data + tfhd.hdr) & 0xFFFFFF;
             if (flags & 0x000001) {
                 MSG_ERROR("fMP4 A/V mux: a fragment uses an absolute base data offset.\n");
                 return -1;
             }
-            if (src_id && rd32(tfhd.data + tfhd.hdr + 4) == src_id) {
+            if (src_id) {
+                /* a track the audio init does not describe would end up
+                 * without a trak in the muxed moov */
+                if (rd32(tfhd.data + tfhd.hdr + 4) != src_id) {
+                    MSG_ERROR("fMP4 A/V mux: an audio fragment does not match the audio init segment.\n");
+                    return -1;
+                }
                 wr32(tfhd.data + tfhd.hdr + 4, dst_id);
             }
         }
+        if (q != qend || !have_track) {
+            goto incomplete;
+        }
+        need_mdat = true;
         fragments++;
     }
-    if (end - p >= 8 || !fragments) {
-        MSG_ERROR("fMP4 A/V mux: a segment is no fMP4 fragment (or cut short).\n");
-        return -1;
+    if (end - p < 8 && fragments && !need_mdat) {
+        return fragments;
     }
-    return fragments;
+
+incomplete:
+    MSG_ERROR("fMP4 A/V mux: a segment is no fMP4 fragment (missing or cut short).\n");
+    return -1;
 }
 
-/* Writes the moof/mdat boxes of a segment checked by fmp4_prepare_fragments()
- * straight from it. styp, sidx, prft and emsg are left out - a sidx describes
- * the original segment, not the muxed file. Bytes written, -1 when the output
- * took fewer (disk full). */
+/* Writes the fragments of a segment checked by fmp4_prepare_fragments()
+ * straight from it: each moof together with everything up to its last mdat,
+ * as one piece - the sample data offsets count from the moof, so a box
+ * between moof and mdat must stay. styp, sidx and prft in front of a moof are
+ * left out - a sidx describes the original segment, not the muxed file. Bytes
+ * written, -1 when the output took fewer (disk full). */
 static int64_t fmp4_write_fragments(write_ctx_t *out_ctx, const ByteBuffer_t *seg)
 {
     fmp4_box_t box;
     uint8_t *p = seg->data;
     uint8_t *end = seg->data + seg->len;
     int64_t written = 0;
+    uint8_t *start = NULL;      /* the moof of the current fragment */
+    uint8_t *data_end = NULL;   /* ... and the end of its last mdat */
 
-    while (fmp4_next_box(&p, end, &box)) {
-        if (fmp4_box_is(&box, "moof") || fmp4_box_is(&box, "mdat")) {
-            size_t n = out_ctx->write(box.data, box.size, out_ctx->opaque);
-            written += (int64_t)n;
-            if (n != box.size) {
+    for (;;) {
+        bool done = !fmp4_next_box(&p, end, &box);
+        if (!done && !fmp4_box_is(&box, "moof")) {
+            if (start && fmp4_box_is(&box, "mdat")) {
+                data_end = p;
+            }
+            continue;
+        }
+        if (start && data_end) {
+            size_t size = (size_t)(data_end - start);
+            if (out_ctx->write(start, size, out_ctx->opaque) != size) {
                 return -1;
             }
+            written += (int64_t)size;
         }
+        if (done) {
+            return written;
+        }
+        start = box.data;
+        data_end = NULL;
     }
-    return written;
 }
 
 static void fmp4_alt_audio_failed(void)
@@ -2806,62 +2901,30 @@ static void unlink_queue_head(hls_media_playlist_t *pl)
     head->next = NULL;
 }
 
-/* Takes the audio segment with media sequence number seq off the audio queue,
- * dropping older ones and audio init segments on the way. NULL when it is
- * already gone or does not show up before the deadline (the playlist refresh
- * is asked for while waiting). Stream restarts (media sequence numbers going
- * back) are told apart by the restart count of the segments, gen being the
- * video segment's: audio of an earlier stream is dropped (and the refresh
- * waited for, the audio playlist may notice the restart a little later);
- * audio already of a later stream, or - for the first video segment of a
- * stream, first_of_gen - a new audio stream that starts further on, means
- * there is no audio for seq (*stale set, it is no failing audio track) and
- * that audio stays queued. While the audio playlist has not followed the
- * video's restart, only wait_restart waits for that (one deadline), later
- * calls return *stale at once instead of holding up every video segment.
- * Called without the mutex held. */
-static struct hls_media_segment *live_take_audio(hls_media_playlist_t *ma, int seq, int gen, bool first_of_gen, bool wait_restart,
-                                                 bool *stale, pthread_mutex_t *mtx, pthread_cond_t *refresh_cond,
-                                                 pthread_cond_t *empty_cond, time_t deadline)
+/* Takes the next segment off the audio queue, NULL when none shows up before
+ * the deadline (the playlist refresh is asked for while waiting). The caller
+ * owns it: the mutex is not held while it is fetched or its timestamps read. */
+static hls_media_segment_t *live_pop_audio(hls_playlist_updater_params *params, time_t deadline)
 {
-    struct hls_media_segment *found = NULL;
+    hls_media_playlist_t *pl = params->media_playlist;
+    pthread_mutex_t *mtx = (pthread_mutex_t *)params->media_playlist_mtx;
     struct timespec ts;
     memset(&ts, 0x00, sizeof(ts));
     ts.tv_sec = deadline;
-    *stale = false;
 
     pthread_mutex_lock(mtx);
-    while (true) {
-        struct hls_media_segment *as = ma->first_media_segment;
-        if (as) {
-            if (as->is_map || as->restart_gen < gen || (as->restart_gen == gen && as->sequence_number < seq)) {
-                unlink_queue_head(ma);
-                media_segment_cleanup(as);
-                continue;
-            }
-            if (as->restart_gen > gen || (first_of_gen && as->sequence_number > seq)) {
-                *stale = true;
-            } else if (as->sequence_number == seq) {
-                unlink_queue_head(ma);
-                found = as;
-            }
-            break;   /* found it, or it is already gone */
-        }
-        if (ma->is_endlist) {
-            break;
-        }
-        if (ma->restart_gen < gen && !wait_restart) {
-            *stale = true;
-            break;
-        }
-        pthread_cond_broadcast(refresh_cond);
-        if (ETIMEDOUT == pthread_cond_timedwait(empty_cond, mtx, &ts)) {
-            *stale = ma->restart_gen < gen;
+    while (!pl->first_media_segment && !pl->is_endlist) {
+        pthread_cond_broadcast((pthread_cond_t *)params->media_playlist_refresh_cond);
+        if (pthread_cond_timedwait((pthread_cond_t *)params->media_playlist_empty_cond, mtx, &ts)) {
             break;
         }
     }
+    hls_media_segment_t *as = pl->first_media_segment;
+    if (as) {
+        unlink_queue_head(pl);
+    }
     pthread_mutex_unlock(mtx);
-    return found;
+    return as;
 }
 
 /* Fetches and decrypts one live audio segment - the video waits meanwhile, so
@@ -2886,7 +2949,7 @@ static int live_fetch_audio(void **psession, struct hls_media_segment *as, struc
                 set_fresh_connect_http_session(*psession, 0);
             }
             bool failed = (as->encryptiontype == ENC_AES128 && 0 != decrypt_aes128(as, seg));
-            if (!failed) {
+            if (!failed && !as->is_map) {
                 strip_disguise_prefix(seg);
                 failed = (as->encryptiontype == ENC_AES_SAMPLE && 1 == decrypt_sample_aes(as, seg));
             }
@@ -2900,7 +2963,7 @@ static int live_fetch_audio(void **psession, struct hls_media_segment *as, struc
         free(seg->data);
         seg->data = NULL;
         if (http_ok || http_code == 403 || http_code == 401 || http_code == 410
-            || tries >= 2 || time(NULL) + 2 > deadline) {
+            || tries >= 2 || tries >= hls_args.segment_download_retries || time(NULL) + 2 > deadline) {
             MSG_WARNING("Live mode skipping audio segment %d. http_code[%d].\n", as->sequence_number, (int)http_code);
             return 1;
         }
@@ -2910,6 +2973,200 @@ static int live_fetch_audio(void **psession, struct hls_media_segment *as, struc
         set_timeout_session(*psession, 2L, 5L);
         set_fresh_connect_http_session(*psession, 1);
         tries += 1;
+    }
+}
+
+/* Start of a media segment in microseconds by its tfdt, in the timescale of
+ * the init's (first) track (mdhd, same field layout as mvhd) - the two
+ * renditions need not count in the same units. */
+static bool fmp4_start_us(const ByteBuffer_t *init, const ByteBuffer_t *seg, double *start)
+{
+    if (!init->data || !seg->data) {
+        return false;
+    }
+    fmp4_box_t root = {init->data, (size_t)init->len, 0}, moov, trak, mdia, mdhd;
+    fmp4_box_t media = {seg->data, (size_t)seg->len, 0}, moof, traf, tfdt;
+    if (!fmp4_child(&root, "moov", &moov) || !fmp4_child(&moov, "trak", &trak)
+        || !fmp4_child(&trak, "mdia", &mdia) || !fmp4_child(&mdia, "mdhd", &mdhd)
+        || !fmp4_child(&media, "moof", &moof) || !fmp4_child(&moof, "traf", &traf)
+        || !fmp4_child(&traf, "tfdt", &tfdt)) {
+        return false;
+    }
+    uint32_t scale = fmp4_mvhd_timescale(&mdhd);
+    bool v1 = fmp4_v1(&tfdt);
+    if (!scale || tfdt.size < tfdt.hdr + (v1 ? 12 : 8)) {
+        return false;
+    }
+    const uint8_t *t = tfdt.data + tfdt.hdr + 4;
+    *start = (double)(v1 ? rd64(t) : rd32(t)) * 1000000.0 / scale;
+    return true;
+}
+
+static bool ts_start_pts(ByteBuffer_t *seg, bool audio, int64_t *pts)
+{
+    uint8_t *start = audio ? audio_merge_start(seg) : find_first_ts_packet(seg);
+    return start && mpegts_start_pts(start, (size_t)(seg->len - (start - seg->data)), audio, pts);
+}
+
+/* The live audio rendition, paired with the video segments by time. */
+typedef struct live_audio {
+    void *session;
+    hls_media_segment_t *pending;   /* taken off the queue, not used up yet */
+    ByteBuffer_t data;              /* its plaintext, once fetched */
+    ByteBuffer_t init;              /* fMP4: the audio init (track timescale) */
+} live_audio_t;
+
+/* Where the pending audio segment starts relative to the video segment ms, in
+ * microseconds: by the media clocks when both can be read, else by the EXTINF
+ * timelines counted back from the live edge. Media sequence numbers are local
+ * to each playlist and say nothing about the pairing. */
+static double live_audio_offset(const hls_media_segment_t *ms, ByteBuffer_t *video, const ByteBuffer_t *vinit,
+                                live_audio_t *audio, bool fmp4)
+{
+    if (audio->data.data) {
+        if (fmp4) {
+            double v, a;
+            if (fmp4_start_us(vinit, video, &v) && fmp4_start_us(&audio->init, &audio->data, &a)) {
+                return a - v;
+            }
+        } else {
+            int64_t v, a;
+            if (ts_start_pts(video, false, &v) && ts_start_pts(&audio->data, true, &a)) {
+                int64_t offset = a - v;
+                /* the 33-bit clock may have wrapped between the two */
+                if (offset > (INT64_C(1) << 32)) {
+                    offset -= INT64_C(1) << 33;
+                } else if (offset < -(INT64_C(1) << 32)) {
+                    offset += INT64_C(1) << 33;
+                }
+                return (double)offset * (1000000.0 / 90000.0);
+            }
+        }
+    }
+    return (double)audio->pending->start_us - (double)ms->start_us;
+}
+
+enum live_audio_result {
+    AUDIO_MATCH,     /* out holds the audio of the video segment */
+    AUDIO_AHEAD,     /* the queued audio starts after it (or belongs to a later stream) */
+    AUDIO_GAP,       /* its audio is a gap (EXT-X-GAP) */
+    AUDIO_MISSING,   /* no audio in time, or it could not be fetched */
+    AUDIO_ERROR      /* the audio cannot go with this video at all */
+};
+
+/* Most renditions have one audio segment per video segment. An encoder with
+ * shorter audio chunks gets all the ones that go with the video segment
+ * collected; the first buffer is taken over without a copy. */
+static bool append_live_audio(ByteBuffer_t *out, ByteBuffer_t *chunk, bool fmp4)
+{
+    if (!out->data) {
+        *out = *chunk;
+        memset(chunk, 0x00, sizeof(*chunk));
+        return true;
+    }
+    /* packed audio: only the first chunk keeps its ID3 timestamp */
+    size_t skip = fmp4 ? 0 : id3_prefix_size(chunk);
+    if (skip >= (size_t)chunk->len || (size_t)chunk->len - skip > (size_t)(INT_MAX - out->len)) {
+        return false;
+    }
+    size_t len = (size_t)chunk->len - skip;
+    uint8_t *data = realloc(out->data, (size_t)out->len + len);
+    if (!data) {
+        return false;
+    }
+    memcpy(data + out->len, chunk->data + skip, len);
+    out->data = data;
+    out->len += (int)len;
+    return true;
+}
+
+/* Whether the next queued audio segment still belongs to the video segment
+ * ms (end_us: where the collected audio ends, relative to ms). Only the
+ * current queue is looked at - no waiting for a refresh for a further chunk
+ * that may not exist. */
+static bool more_live_audio(hls_playlist_updater_params *params, const hls_media_segment_t *ms, double end_us)
+{
+    pthread_mutex_lock((pthread_mutex_t *)params->media_playlist_mtx);
+    const hls_media_segment_t *next = params->media_playlist->first_media_segment;
+    bool more = next && !next->is_map && next->restart_gen == ms->restart_gen
+             && next->discontinuity_sequence == ms->discontinuity_sequence
+             && next->duration_us && end_us + (double)next->duration_us * 0.5 < (double)ms->duration_us;
+    pthread_mutex_unlock((pthread_mutex_t *)params->media_playlist_mtx);
+    return more;
+}
+
+/* The audio of the live video segment ms (its plaintext in video) into out.
+ * An audio segment goes with the video segment its midpoint falls into -
+ * codec frame lengths make the boundaries differ a little. Audio that is
+ * older is dropped, audio that is later stays pending for the next video
+ * segment. Audio EXT-X-MAPs are dropped: the muxed init is built once from
+ * the first one (a new init cannot go into the file). */
+static enum live_audio_result live_audio_for_video(live_audio_t *audio, hls_playlist_updater_params *params,
+                                                   const hls_media_segment_t *ms, ByteBuffer_t *video,
+                                                   const ByteBuffer_t *vinit, bool fmp4, time_t deadline,
+                                                   ByteBuffer_t *out)
+{
+    for (;;) {
+        if (!audio->pending) {
+            audio->pending = live_pop_audio(params, deadline);
+        }
+        hls_media_segment_t *as = audio->pending;
+        if (!as) {
+            return out->data ? AUDIO_MATCH : AUDIO_MISSING;
+        }
+        if (as->restart_gen > ms->restart_gen) {
+            return out->data ? AUDIO_MATCH : AUDIO_AHEAD;
+        }
+        if (as->is_map || as->restart_gen < ms->restart_gen
+            || as->discontinuity_sequence < ms->discontinuity_sequence) {
+            goto discard;
+        }
+        if (as->discontinuity_sequence > ms->discontinuity_sequence) {
+            return out->data ? AUDIO_MATCH : AUDIO_AHEAD;
+        }
+
+        if (!as->is_gap && !audio->data.data) {
+            /* audio that is already behind gets no retries */
+            bool older = (double)as->start_us - (double)ms->start_us + (double)as->duration_us * 0.5 < 0;
+            if (live_fetch_audio(&audio->session, as, &audio->data, older ? time(NULL) : deadline)) {
+                if (older) {
+                    goto discard;
+                }
+                media_segment_cleanup(as);
+                audio->pending = NULL;
+                return out->data ? AUDIO_MATCH : AUDIO_MISSING;
+            }
+            if (fmp4 != buffer_is_fmp4(&audio->data)) {
+                MSG_WARNING("The live audio rendition is %s, the video is not - they cannot be muxed.\n",
+                            fmp4 ? "no fMP4" : "fMP4");
+                return out->data ? AUDIO_MATCH : AUDIO_ERROR;
+            }
+        }
+        double offset = live_audio_offset(ms, video, vinit, audio, fmp4);
+        double midpoint = offset + (double)as->duration_us * 0.5;
+        if (as->duration_us && midpoint < 0) {
+            goto discard;
+        }
+        if (ms->duration_us && midpoint >= (double)ms->duration_us) {
+            return out->data ? AUDIO_MATCH : AUDIO_AHEAD;
+        }
+        if (!as->is_gap && !append_live_audio(out, &audio->data, fmp4)) {
+            MSG_ERROR("out of memory\n");
+            return AUDIO_ERROR;
+        }
+        if (!more_live_audio(params, ms, offset + (double)as->duration_us)) {
+            free(audio->data.data);
+            memset(&audio->data, 0x00, sizeof(audio->data));
+            media_segment_cleanup(as);
+            audio->pending = NULL;
+            return out->data ? AUDIO_MATCH : AUDIO_GAP;
+        }
+
+discard:
+        free(audio->data.data);
+        memset(&audio->data, 0x00, sizeof(audio->data));
+        media_segment_cleanup(as);
+        audio->pending = NULL;
     }
 }
 
@@ -2956,89 +3213,69 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
 
     hls_args.cookie_file_mutex = (void *)&cookie_file_mtx;
 
-    // skip first segments
-    if (me->first_media_segment != me->last_media_segment) {
-        /* An EXT-X-MAP init segment sits at the head with duration 0 and is
-         * not re-queued by the refresh path - detach it before trimming so
-         * it does not get freed with the skipped media segments. */
-        struct hls_media_segment *map = NULL;
-        if (me->first_media_segment->is_map) {
-            map = me->first_media_segment;
-            me->first_media_segment = map->next;
-            me->first_media_segment->prev = NULL;
+    /* Start -s seconds before the live edge, but (RFC 8216 6.3.3) not closer
+     * to it than three target durations - a start right at the live edge runs
+     * dry at once. The EXT-X-MAP in force there stays in front. The audio
+     * window is cut at the same point of its timeline (counted back from the
+     * live edge); the media timestamps refine the pairing later. */
+    uint64_t offset_ms = (uint64_t)hls_args.live_start_offset_sec * 1000;
+    if (offset_ms < 3 * me->target_duration_ms) {
+        MSG_VERBOSE("Live start moved back to three target durations (%u s).\n", (unsigned)(3 * me->target_duration_ms / 1000));
+        offset_ms = 3 * me->target_duration_ms;
+    }
+    uint64_t remaining_ms = 0;
+    hls_media_segment_t *start = me->last_media_segment;
+    for (; start; start = start->prev) {
+        if (start->is_map) {
+            continue;
         }
-
-        if (me->first_media_segment != me->last_media_segment) {
-            struct hls_media_segment *ms = me->last_media_segment;
-            uint64_t duration_ms = 0;
-            uint64_t duration_offset_ms = (uint64_t)hls_args.live_start_offset_sec * 1000;
-            /* RFC 8216 6.3.3: not closer to the end than three target
-             * durations - a start right at the live edge runs dry at once */
-            if (duration_offset_ms < 3 * me->target_duration_ms) {
-                MSG_VERBOSE("Live start moved back to three target durations (%u s).\n", (unsigned)(3 * me->target_duration_ms / 1000));
-                duration_offset_ms = 3 * me->target_duration_ms;
-            }
-            while (ms) {
-                duration_ms += ms->duration_ms;
-                if (duration_ms >= duration_offset_ms) {
+        remaining_ms += start->duration_ms;
+        if (remaining_ms >= offset_ms) {
+            break;
+        }
+    }
+    if (start) {
+        bool trimmed = remaining_ms < get_duration_hls_media_playlist(me);
+        trim_live_before(me, start);
+        me->total_duration_ms = get_duration_hls_media_playlist(me);
+        if (trimmed && me_audio && !me_audio->is_endlist) {
+            hls_media_segment_t *as = me_audio->first_media_segment;
+            while (as) {
+                if (!as->is_map && (as->discontinuity_sequence > start->discontinuity_sequence
+                    || (as->discontinuity_sequence == start->discontinuity_sequence
+                        && as->start_us + (int64_t)(as->duration_us / 2) >= start->start_us))) {
                     break;
                 }
-                ms = ms->prev;
+                as = as->next;
             }
-
-            if (ms && ms != me->first_media_segment){
-                // remove segments
-                while (me->first_media_segment != ms) {
-                    struct hls_media_segment *tmp_ms = me->first_media_segment;
-                    me->first_media_segment = me->first_media_segment->next;
-                    if (tmp_ms->is_map) {
-                        /* a later EXT-X-MAP in the skipped part (new init
-                         * after a discontinuity) is the one in force where
-                         * the download starts - it replaces the head map */
-                        media_segment_cleanup(map);
-                        map = tmp_ms;
-                        map->prev = NULL;
-                        map->next = NULL;
-                    } else {
-                        media_segment_cleanup(tmp_ms);
-                    }
-                }
-                ms->prev = NULL;
-                me->first_media_segment = ms;
-            }
+            trim_live_before(me_audio, as);
         }
-
-        if (map) {
-            map->next = me->first_media_segment;
-            me->first_media_segment->prev = map;
-            me->first_media_segment = map;
-        }
-
-        me->total_duration_ms = get_duration_hls_media_playlist(me);
     }
 
     /* Separate audio rendition: its own refresh thread on the same mutex and
-     * conditions, its segments paired with the video ones by media sequence
-     * number and muxed in like the VOD path does (TS only). Renditions of one
-     * stream normally share the numbering. The two playlists were fetched one
-     * after the other, so their windows may be a segment or so apart - that
-     * is no reason to shift the pairing (it would put every segment one
-     * segment out of sync); only windows that do not overlap at all are taken
-     * as numbered apart, and their live edges are lined up instead. */
+     * conditions; each video segment gets the audio that plays during it -
+     * by the media timestamps (PTS / tfdt), else by the EXTINF timelines of
+     * both playlists counted from the live edge - muxed into its TS packets,
+     * or appended as fragments of the audio track (fMP4). Media sequence
+     * numbers are not used: the renditions may number their segments apart
+     * and cut them to other lengths. */
     bool audio_on = me_audio && me_audio->first_media_segment;
     hls_playlist_updater_params audio_params;
     pthread_t audio_thread;
-    int audio_seq_offset = 0;
     int audio_misses = 0;
-    /* video segments in a row without audio because audio and video are at
-     * different streams after a restart - normal for a segment or two, for
-     * longer only when one playlist alone took a restart (then the audio is
-     * given up like a failing one) */
-    int audio_stale_run = 0;
-    int video_gen_paired = 0;   /* restart count of the last video segment paired with audio */
+    /* video segments in a row whose audio is still to come (audio of a later
+     * stream or discontinuity) - for a segment or two normal around a
+     * restart, for longer only when the audio playlist alone was restarted:
+     * then the audio is given up like a failing one */
+    int audio_ahead_run = 0;
     int audio_wait_sec = 0;
-    void *audio_session = NULL;
+    live_audio_t audio;
     merge_context_t live_merge;
+    /* the timeline of the last merge: a new one (discontinuity, restart)
+     * means new PIDs / PMT - the merge works them out again */
+    bool merged_before = false;
+    int merge_discontinuity = 0;
+    int merge_generation = 0;
     /* fMP4 video + audio rendition: one fMP4 with both tracks, see
      * fmp4_build_av_init() */
     struct hls_media_segment *audio_map = NULL;
@@ -3047,22 +3284,17 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
     bool fmp4_mux_ready = false;   /* the muxed init is written */
     bool fmp4_warned_map = false;
     memset(&audio_params, 0x00, sizeof(audio_params));
+    memset(&audio, 0x00, sizeof(audio));
     memset(&live_merge, 0x00, sizeof(live_merge));
     if (audio_on) {
-        if (me->last_media_sequence < me_audio->first_media_sequence
-            || me_audio->last_media_sequence < me->first_media_sequence) {
-            audio_seq_offset = me_audio->last_media_sequence - me->last_media_sequence;
-            MSG_VERBOSE("Audio playlist numbered apart from the video - offset %d.\n", audio_seq_offset);
-        }
-        audio_wait_sec = 2 * (int)(me_audio->target_duration_ms / 1000) + 2;
+        /* long segments (14 s and more) wait at most 30 s for their audio */
+        audio_wait_sec = me_audio->target_duration_ms >= 14000 ? 30 : 2 * (int)(me_audio->target_duration_ms / 1000) + 2;
         if (audio_wait_sec < 4) {
             audio_wait_sec = 4;
-        } else if (audio_wait_sec > 30) {
-            audio_wait_sec = 30;
         }
         live_merge.out = out_ctx;
         /* the audio init (fMP4): taken off the queue before its refresh
-         * thread runs - live_take_audio() drops init segments */
+         * thread runs - the pairing drops init segments */
         if (me_audio->first_media_segment->is_map) {
             audio_map = me_audio->first_media_segment;
             unlink_queue_head(me_audio);
@@ -3071,23 +3303,21 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
         audio_params.media_playlist_mtx = (void *)&media_playlist_mtx;
         audio_params.media_playlist_refresh_cond = (void *)&media_playlist_refresh_cond;
         audio_params.media_playlist_empty_cond   = (void *)&media_playlist_empty_cond;
-        audio_session = init_hls_session();
-        set_timeout_session(audio_session, 2L, 3L);
+        audio.session = init_hls_session();
+        set_timeout_session(audio.session, 2L, 3L);
         if (0 != pthread_create(&audio_thread, NULL, hls_playlist_update_thread, &audio_params)) {
             MSG_WARNING("Could not start the audio playlist refresh - writing the video only.\n");
             audio_on = false;
         }
     }
     bool audio_thread_running = audio_on;
-    /* a discontinuity was crossed since the last merge - kept until the next
-     * merge, also when the flagged segment itself is skipped */
-    bool merge_reset_pending = false;
 
     // start update thread
     pthread_t thread;
-    void *ret;
-
-    pthread_create(&thread, NULL, hls_playlist_update_thread, &updater_params);
+    bool updating = 0 == pthread_create(&thread, NULL, hls_playlist_update_thread, &updater_params);
+    if (!updating) {
+        MSG_ERROR("Could not start the playlist refresh.\n");
+    }
 
     void *session = init_hls_session();
     set_timeout_session(session, 2L, 3L);
@@ -3095,8 +3325,10 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
     uint64_t downloaded_duration_ms = 0;
     int64_t download_size = 0;
     time_t repTime = 0;
-    bool download = true;
-    int result = 0;
+    bool download = updating;
+    int result = updating ? 0 : 1;
+    /* -d: the recording ends before a segment that would make it longer */
+    uint64_t limit_ms = hls_args.live_duration_sec > 0 ? (uint64_t)hls_args.live_duration_sec * 1000 : UINT64_MAX;
 
     while(download) {
         pthread_mutex_lock(&media_playlist_mtx);
@@ -3130,10 +3362,6 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
             continue;
         }
 
-        if (ms->discontinuity) {
-            merge_reset_pending = true;
-        }
-
         if (ms->is_gap) {
             MSG_WARNING("Live mode skipping segment %d - it is a gap (EXT-X-GAP).\n", ms->sequence_number);
             goto loop_cleanup;
@@ -3144,7 +3372,11 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
             MSG_API("{\"error_code\":-1, \"error_msg\":\"encryption\"}\n");
             download = false;
             result = 1;
-            pthread_cancel(thread);
+            goto loop_cleanup;
+        }
+        if (!ms->is_map && ms->duration_ms > limit_ms - downloaded_duration_ms) {
+            /* -d reached: this segment is not fetched any more */
+            download = false;
             goto loop_cleanup;
         }
 
@@ -3229,7 +3461,6 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
                 free(seg.data);
                 download = false;
                 result = 1;
-                pthread_cancel(thread);
                 break;
             }
 
@@ -3243,14 +3474,6 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
                 /* same init under a new URL (e.g. a fresh token) */
                 written_map_set(&written_map, ms, &seg);
                 free(seg.data);
-                break;
-            }
-
-            downloaded_duration_ms += ms->duration_ms;
-            if (hls_args.live_duration_sec > 0 && downloaded_duration_ms > hls_args.live_duration_sec * 1000) {
-                free(seg.data);
-                download = false;
-                pthread_cancel(thread);
                 break;
             }
 
@@ -3279,9 +3502,11 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
                     ByteBuffer_t ainit;
                     memset(&ainit, 0x00, sizeof(ainit));
                     fmp4_err = !audio_map
-                            || 0 != live_fetch_audio(&audio_session, audio_map, &ainit, time(NULL) + audio_wait_sec)
+                            || 0 != live_fetch_audio(&audio.session, audio_map, &ainit, time(NULL) + audio_wait_sec)
                             || 0 != fmp4_build_av_init(&fmp4_mux, &seg, &ainit, &fmp4_buf);
-                    free(ainit.data);
+                    /* kept: the audio track's timescale for the pairing */
+                    free(audio.init.data);
+                    audio.init = ainit;
                     fmp4_mux_ready = !fmp4_err;
                 } else {
                     /* no init came first (fMP4 without EXT-X-MAP) - nothing to mux into */
@@ -3292,7 +3517,6 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
                     free(seg.data);
                     download = false;
                     result = 1;
-                    pthread_cancel(thread);
                     break;
                 }
             }
@@ -3303,47 +3527,20 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
             struct ByteBuffer seg_audio;     /* fMP4: written after the video */
             memset(&seg_audio, 0x00, sizeof(seg_audio));
             if (audio_on && !ms->is_map) {
-                time_t audio_deadline = time(NULL) + audio_wait_sec;
-                bool audio_stale = false;
-                /* first video segment of a restarted stream that is not paired
-                 * yet: both playlists numbered anew - once the audio playlist
-                 * has followed the restart too, their offset is worked out
-                 * again like at the start (disjoint windows: live edges lined up) */
-                bool first_of_gen = ms->restart_gen != video_gen_paired;
-                if (first_of_gen) {
-                    pthread_mutex_lock(&media_playlist_mtx);
-                    if (me_audio->restart_gen == ms->restart_gen && me_audio->last_media_sequence >= 0) {
-                        int offset = 0;
-                        if (me->last_media_sequence < me_audio->first_media_sequence
-                            || me_audio->last_media_sequence < me->first_media_sequence) {
-                            offset = me_audio->last_media_sequence - me->last_media_sequence;
-                        }
-                        if (offset != audio_seq_offset) {
-                            MSG_VERBOSE("Audio playlist offset after the restart: %d.\n", offset);
-                            audio_seq_offset = offset;
-                        }
-                    }
-                    pthread_mutex_unlock(&media_playlist_mtx);
-                }
-                struct hls_media_segment *as = live_take_audio(me_audio, ms->sequence_number + audio_seq_offset,
-                                                               ms->restart_gen, first_of_gen, audio_stale_run == 0,
-                                                               &audio_stale, &media_playlist_mtx, &media_playlist_refresh_cond,
-                                                               &media_playlist_empty_cond, audio_deadline);
-                /* new PIDs / PMT after a discontinuity (ad break): the merge
-                 * works out its PMT again (also when this segment ends up
-                 * without audio - the next merge then starts afresh) */
-                if (merge_reset_pending || (as && as->discontinuity)) {
+                ByteBuffer_t vinit = {written_map.data, written_map.len, 0};
+                enum live_audio_result status = live_audio_for_video(&audio, &audio_params, ms, &seg, &vinit, fmp4_av,
+                                                                     time(NULL) + audio_wait_sec, &seg_audio);
+                /* a new timeline (discontinuity, restart) since the last
+                 * merge: new PIDs / PMT, the merge works them out again */
+                if (merged_before && (ms->discontinuity_sequence != merge_discontinuity
+                                      || ms->restart_gen != merge_generation)) {
                     merge_context_reset(&live_merge);
-                    merge_reset_pending = false;
+                    merged_before = false;
                 }
-                bool audio_gap = as && as->is_gap;
-                if (as && !audio_gap && 0 == live_fetch_audio(&audio_session, as, &seg_audio, audio_deadline)) {
+                if (status == AUDIO_MATCH && seg_audio.data) {
                     if (fmp4_av) {
                         if (fmp4_prepare_fragments(&seg_audio, fmp4_mux.audio_src_id, fmp4_mux.audio_id) > 0) {
                             merged = (size_t)seg_audio.len;   /* kept, written after the video */
-                        } else {
-                            free(seg_audio.data);
-                            memset(&seg_audio, 0x00, sizeof(seg_audio));
                         }
                     } else {
                         uint8_t *v = find_first_ts_packet(&seg);
@@ -3354,26 +3551,28 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
                         }
                     }
                 }
-                if (!fmp4_av) {
+                if (!merged) {
                     free(seg_audio.data);
                     memset(&seg_audio, 0x00, sizeof(seg_audio));
                 }
-                media_segment_cleanup(as);
 
                 if (merged) {
                     audio_misses = 0;
-                    audio_stale_run = 0;
-                    /* the stream of this video segment has its first pair */
-                    video_gen_paired = ms->restart_gen;
-                } else if (audio_gap) {
+                    audio_ahead_run = 0;
+                    merged_before = true;
+                    merge_discontinuity = ms->discontinuity_sequence;
+                    merge_generation = ms->restart_gen;
+                } else if (status == AUDIO_GAP) {
                     /* a declared gap is no failing audio track */
                     MSG_WARNING("Audio segment of segment %d is a gap (EXT-X-GAP) - writing the video only.\n", ms->sequence_number);
-                } else if (audio_stale && ++audio_stale_run < 3 * LIVE_AUDIO_MAX_MISSES) {
-                    /* audio and video at different streams around a restart - neither */
-                    MSG_WARNING("No audio for segment %d - audio and video are at different streams after a restart.\n", ms->sequence_number);
+                } else if (status == AUDIO_AHEAD && ++audio_ahead_run < 3 * LIVE_AUDIO_MAX_MISSES) {
+                    /* the audio starts later, e.g. around a restart */
+                    MSG_WARNING("No audio for segment %d - the audio rendition starts later.\n", ms->sequence_number);
                 } else {
                     MSG_WARNING("No audio for segment %d - writing the video only.\n", ms->sequence_number);
-                    if (audio_stale || ++audio_misses >= LIVE_AUDIO_MAX_MISSES) {
+                    /* an audio rendition that cannot go with the video, or
+                     * starts later for too long, is given up at once */
+                    if (status == AUDIO_ERROR || status == AUDIO_AHEAD || ++audio_misses >= LIVE_AUDIO_MAX_MISSES) {
                         MSG_WARNING("The audio track keeps failing - going on with the video only.\n");
                         audio_on = false;
                         stop_updater_thread(&audio_params, audio_thread);
@@ -3412,8 +3611,13 @@ int download_live_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_
                 MSG_ERROR("Could not write segment %d.\n", ms->sequence_number);
                 download = false;
                 result = 1;
-                pthread_cancel(thread);
                 break;
+            }
+            if (!ms->is_map) {
+                downloaded_duration_ms += ms->duration_ms;
+                if (downloaded_duration_ms >= limit_ms) {
+                    download = false;   /* -d reached */
+                }
             }
 
             set_fresh_connect_http_session(session, 0);
@@ -3434,6 +3638,9 @@ loop_cleanup:
     written_map_free(&written_map);
     free(fmp4_buf.data);
     media_segment_cleanup(audio_map);
+    media_segment_cleanup(audio.pending);
+    free(audio.data.data);
+    free(audio.init.data);
 
     if (audio_thread_running) {
         stop_updater_thread(&audio_params, audio_thread);
@@ -3446,11 +3653,13 @@ loop_cleanup:
             media_segment_cleanup(as);
         }
     }
-    if (audio_session) {
-        clean_http_session(audio_session);
+    if (audio.session) {
+        clean_http_session(audio.session);
     }
 
-    pthread_join(thread, &ret);
+    if (updating) {
+        stop_updater_thread(&updater_params, thread);
+    }
     pthread_mutex_destroy(&media_playlist_mtx);
 
     pthread_cond_destroy(&media_playlist_refresh_cond);
@@ -3969,8 +4178,9 @@ int download_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_playl
             }
             /* fMP4 video with an audio init lands here only when the mux in
              * download_hls_fmp4_av() was not possible (no video EXT-X-MAP in
-             * front) - video alone would come out silent */
-            if (me->media_type == MEDIA_TYPE_FMP4) {
+             * front) - video alone would come out silent. An fMP4 audio init
+             * must not go raw into a TS file either. */
+            if (me->media_type == MEDIA_TYPE_FMP4 || buffer_is_fmp4(&seg_audio)) {
                 free(seg_audio.data);
                 fmp4_alt_audio_failed();
                 ret = 1;
@@ -4086,6 +4296,15 @@ int download_hls(write_ctx_t *out_ctx, hls_media_playlist_t *me, hls_media_playl
                     ms_audio = ms_audio->next;
                     continue;
                 }
+                ret = 1;
+                break;
+            }
+            /* fMP4 audio cannot go into the TS packets - without this the
+             * video would be written alone, silently */
+            if (buffer_is_fmp4(&seg_audio)) {
+                free(seg_audio.data);
+                free(seg.data);
+                fmp4_alt_audio_failed();
                 ret = 1;
                 break;
             }
