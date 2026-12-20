@@ -290,7 +290,12 @@ long get_data_from_url_with_session(void **ptr_session, char *url, char **out, s
     }
 
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, CONNECT_TIMEOUT_SEC);
+    /* No certificate check, like the player and E2iPlayer's own requests:
+     * live servers often present a certificate of another host name (a
+     * shared CDN or reverse proxy), which failed every request with
+     * VERIFYPEER off alone. */
     curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 0L);
     /* curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, 1);*/
     /* Compression only for playlists: segments and keys are binary (nothing
      * to gain), and a Range request answered with a compressed body would
