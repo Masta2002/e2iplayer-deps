@@ -38,7 +38,7 @@ Shipped as the `enigma2-plugin-extensions-e2iplayer-deps` package, built from th
   <tr>
     <td><b>🧩 Components</b><br><sub>bumped by hand</sub></td>
     <td>
-      <a href="#hlsdl"><img alt="hlsdl" src="https://img.shields.io/badge/hlsdl-v0.42-blue"></a>
+      <a href="#hlsdl"><img alt="hlsdl" src="https://img.shields.io/badge/hlsdl-v0.43-blue"></a>
       <a href="#e2isubparser"><img alt="e2isubparser" src="https://img.shields.io/badge/e2isubparser-0.9.1-blue"></a>
       <a href="#lsdir"><img alt="lsdir" src="https://img.shields.io/badge/lsdir-1.0-blue"></a>
       <a href="#cmdwrap"><img alt="cmdwrap" src="https://img.shields.io/badge/cmdwrap-2.0-blue"></a>
@@ -160,6 +160,8 @@ paired by the media timestamps (PTS / `tfdt`), else by the `EXTINF` timelines -
 so the renditions may number and cut their segments differently. fMP4 audio
 with TS video cannot be muxed: hlsdl reports `fmp4-alt-audio` instead of
 writing the video alone.
+TLS certificates are not checked (neither the chain nor the host name), as in
+E2iPlayer's own requests.
 
 Requires `libcurl` and `libcrypto`.
 
