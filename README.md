@@ -38,7 +38,7 @@ Shipped as the `enigma2-plugin-extensions-e2iplayer-deps` package, built from th
   <tr>
     <td><b>🧩 Components</b><br><sub>bumped by hand</sub></td>
     <td>
-      <a href="#hlsdl"><img alt="hlsdl" src="https://img.shields.io/badge/hlsdl-v0.43-blue"></a>
+      <a href="#hlsdl"><img alt="hlsdl" src="https://img.shields.io/badge/hlsdl-v0.44-blue"></a>
       <a href="#e2isubparser"><img alt="e2isubparser" src="https://img.shields.io/badge/e2isubparser-0.9.1-blue"></a>
       <a href="#lsdir"><img alt="lsdir" src="https://img.shields.io/badge/lsdir-1.0-blue"></a>
       <a href="#cmdwrap"><img alt="cmdwrap" src="https://img.shields.io/badge/cmdwrap-2.0-blue"></a>
@@ -141,7 +141,7 @@ initialization segments (fMP4 and TS; a repeated map is written once, a new
 one after a discontinuity also in live streams), `EXT-X-BYTERANGE`, discontinuities,
 AES-128 / SAMPLE-AES decryption (each segment with the key, IV and method -
 including `METHOD=NONE` - in force where it stands), and TS segments disguised
-as images (an image header in front of the MPEG-TS data is cut off; a PNG with
+as images (an image of up to 1 MB in front of the MPEG-TS data is cut off; a PNG with
 the MPEG-TS in its pixels - `KWP1` header or `kwLn` chunk - is decoded).
 `EXT-X-KEY` and `EXT-X-MAP` attributes may come in any order. A segment that
 cannot be fetched (an empty body counts as failed), decrypted or written fails

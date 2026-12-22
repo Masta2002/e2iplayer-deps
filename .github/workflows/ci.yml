@@ -194,11 +194,13 @@ jobs:
           ffmpeg -v error -f lavfi -i testsrc=d=3:s=64x48 -c:v mpeg2video \
                  -f hls -hls_time 1 -hls_list_size 0 -hls_playlist_type vod \
                  -hls_segment_filename 'img%d.ts' img.m3u8
-          # every segment gets an image in front of the TS data (a WEBP or a
-          # PNG head, alternating) and an image-like name, as on image CDNs
+          # every segment gets an image in front of the TS data (a WEBP head, a
+          # PNG head, a JPEG of 240 KB) and an image-like name, as on image CDNs
           for f in $(grep '\.ts$' img.m3u8); do
             n=${f#img}; n=${n%.ts}
-            if [ $((n % 2)) -eq 0 ]; then
+            if [ $((n % 3)) -eq 2 ]; then
+              { printf '\377\330\377\340'; head -c 240000 /dev/zero | tr '\0' 'x'; printf '\377\331'; } > "dis$n.image"
+            elif [ $((n % 3)) -eq 0 ]; then
               printf 'RIFF\042\000\000\000WEBPVP8L\025\000\000\000\057\000\000\000\020\007\020\021\021\210\210\376\007\000' > "dis$n.image"
             else
               printf '\211PNG\r\n\032\n\000\000\000\015IHDR\000\000\000\001\000\000\000\001\010\006\000\000\000\037\025\304\211' > "dis$n.image"
