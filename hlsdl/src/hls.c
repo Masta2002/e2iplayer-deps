@@ -2225,15 +2225,16 @@ static int decode_pixel_png(struct ByteBuffer *seg)
     return 1;
 }
 
-/* Some CDNs disguise MPEG-TS segments as images: a small PNG/JPEG/GIF/WEBP
+/* Some CDNs disguise MPEG-TS segments as images: a PNG/JPEG/GIF/WEBP
  * sits in front of the TS data (e.g. live streams whose segments are served
  * from an image CDN). Written as-is, the output starts with the image and no
  * player opens it. Only a segment that starts with an image signature AND has
- * a run of TS packets within the first 64 KB is cut at the first packet -
+ * a run of TS packets within the first 1 MB is cut at the first packet -
  * anything else (plain TS, fMP4, unknown data) is left untouched. The cut runs
  * on the plaintext: an image in front of AES-128 ciphertext breaks the
- * decryption before this point and cannot be repaired here. */
-#define DISGUISE_SEARCH_LEN (64 * 1024)
+ * decryption before this point and cannot be repaired here.
+ * Most images are a few bytes, but real JPEGs of 35-300 KB are in use too. */
+#define DISGUISE_SEARCH_LEN (1024 * 1024)
 /* packets in a row that mark the TS start - more than the usual three, since
  * this cuts real data and image bytes may hold 0x47 by chance */
 #define DISGUISE_PACKET_RUN 5
